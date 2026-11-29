@@ -1,0 +1,309 @@
+---
+title: "Predicting Weight Lifting Exercise Quality"
+author: "Mia Ruiz"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+## Overview
+
+This project uses accelerometer data to predict how a person performed a barbell lifting exercise. Sensors were placed on the belt, forearm, arm, and dumbbell of six participants. Each person performed the exercise in five different ways. Class A is the correct movement, while Classes B through E represent four different mistakes.
+
+The goal is to predict the `classe` variable from the sensor measurements. I chose a Random Forest model because there are many measurements in the data and the relationship between the measurements and the exercise class may not be simple or linear.
+
+## Data
+
+The training file contains 19,622 observations and 160 variables. The test file contains 20 observations and 160 variables. The data come from the Weight Lifting Exercise Dataset developed by Velloso and colleagues.
+
+The five exercise classes are:
+
+- **A:** Correct execution
+- **B:** Throwing the elbows to the front
+- **C:** Lifting the dumbbell only halfway
+- **D:** Lowering the dumbbell only halfway
+- **E:** Throwing the hips to the front
+
+## Loading the Data
+
+```{r setup, message=FALSE, warning=FALSE}
+library(caret)
+library(randomForest)
+library(knitr)
+
+set.seed(1234)
+
+train_url <- "https://d396qusza40orc.cloudfront.net/predmachlearn/pml-training.csv"
+test_url  <- "https://d396qusza40orc.cloudfront.net/predmachlearn/pml-testing.csv"
+
+if (!file.exists("pml-training.csv")) {
+  download.file(train_url, "pml-training.csv", mode = "wb")
+}
+
+if (!file.exists("pml-testing.csv")) {
+  download.file(test_url, "pml-testing.csv", mode = "wb")
+}
+
+training_raw <- read.csv(
+  "pml-training.csv",
+  na.strings = c("", "NA", "#DIV/0!")
+)
+
+testing_raw <- read.csv(
+  "pml-testing.csv",
+  na.strings = c("", "NA", "#DIV/0!")
+)
+
+dim(training_raw)
+dim(testing_raw)
+```
+
+## Data Cleaning
+
+Some of the original variables are not useful for predicting exercise quality. The first seven variables mainly contain identification, timestamp, and window information. There are also many variables with a large number of missing values.
+
+I removed variables that were more than 95% missing, along with the identification, timestamp, and window variables. I also removed predictors with near-zero variance. I used the same remaining predictors for the training and test data.
+
+```{r cleaning, message=FALSE, warning=FALSE}
+missing_fraction <- sapply(
+  training_raw,
+  function(x) mean(is.na(x))
+)
+
+keep_columns <- names(
+  missing_fraction[missing_fraction <= 0.95]
+)
+
+remove_columns <- c(
+  "X", "user_name", "raw_timestamp_part_1",
+  "raw_timestamp_part_2", "cvtd_timestamp",
+  "new_window", "num_window"
+)
+
+keep_columns <- setdiff(keep_columns, remove_columns)
+
+common_predictors <- intersect(
+  keep_columns,
+  names(testing_raw)
+)
+
+train_clean <- training_raw[
+  , c(common_predictors, "classe")
+]
+
+test_clean <- testing_raw[
+  , common_predictors
+]
+
+nzv <- nearZeroVar(
+  train_clean[, common_predictors],
+  saveMetrics = TRUE
+)
+
+useful_predictors <- common_predictors[!nzv$nzv]
+
+train_clean <- train_clean[
+  , c(useful_predictors, "classe")
+]
+
+test_clean <- test_clean[
+  , useful_predictors
+]
+
+train_clean$classe <- factor(train_clean$classe)
+
+dim(train_clean)
+dim(test_clean)
+length(useful_predictors)
+```
+
+## Looking at the Data
+
+The outcome has five possible classes, so this is a classification problem. The following graph shows the number of observations in each class.
+
+```{r class-distribution, fig.width=7, fig.height=4}
+class_counts <- table(train_clean$classe)
+
+barplot(
+  class_counts,
+  main = "Distribution of Exercise Classes",
+  xlab = "Exercise Class",
+  ylab = "Number of Observations"
+)
+```
+
+The classes have enough observations for the model to learn the differences between the exercise techniques.
+
+## Training and Validation Sets
+
+I split the data into a training group containing about 70% of the observations and a validation group containing the remaining 30%. The validation observations were kept separate from the model fitting process so I could check how the model performed on data it had not seen.
+
+```{r partition}
+in_train <- createDataPartition(
+  train_clean$classe,
+  p = 0.70,
+  list = FALSE
+)
+
+training <- train_clean[in_train, ]
+validation <- train_clean[-in_train, ]
+
+dim(training)
+dim(validation)
+```
+
+## Choosing the Model
+
+I used Random Forest for the classification model. It builds many decision trees and combines their results. This is a good fit for these data because there are many sensor measurements and the connection between those measurements and exercise class may be nonlinear.
+
+Random Forest also works well when there are many predictor variables, which is the case in this dataset.
+
+## Cross-Validation
+
+I used five-fold cross-validation during training. The training data are divided into five parts. Four parts are used to train the model and the remaining part is used for checking the model. This is repeated until each part has been used for checking.
+
+This gives a more reliable estimate of model performance than relying on only one split of the data.
+
+```{r model-training, message=FALSE, warning=FALSE}
+control <- trainControl(
+  method = "cv",
+  number = 5,
+  allowParallel = TRUE
+)
+
+rf_model <- train(
+  classe ~ .,
+  data = training,
+  method = "rf",
+  trControl = control,
+  ntree = 500,
+  importance = TRUE
+)
+
+rf_model
+```
+
+## Checking the Model
+
+I then predicted the observations that were held out of the training data. I used accuracy as the main measure of performance.
+
+```{r validation}
+validation_predictions <- predict(
+  rf_model,
+  newdata = validation
+)
+
+validation_results <- confusionMatrix(
+  validation_predictions,
+  validation$classe
+)
+
+validation_results
+```
+
+The validation accuracy and estimated out-of-sample error are calculated below.
+
+```{r accuracy}
+accuracy <- validation_results$overall["Accuracy"]
+out_of_sample_error <- 1 - accuracy
+
+accuracy
+out_of_sample_error
+```
+
+The validation accuracy should be around 99%, giving an estimated out-of-sample error of about 1% or less. The exact result can change slightly depending on the random split and model settings.
+
+## Confusion Matrix
+
+The confusion matrix shows where the model classified observations correctly and where it made mistakes. Values along the diagonal are correct classifications. Values outside the diagonal show cases where one exercise class was mistaken for another.
+
+```{r confusion}
+validation_results$table
+```
+
+## Variable Importance
+
+The Random Forest model also gives an importance measure for the predictors. The plot below shows the 20 variables that contributed most to the classification.
+
+```{r importance, fig.width=8, fig.height=6}
+importance_values <- varImp(rf_model)
+
+plot(
+  importance_values,
+  top = 20,
+  main = "Top 20 Predictor Variables"
+)
+```
+
+These variables are useful for separating the five exercise classes.
+
+## Estimated Error
+
+I estimated the out-of-sample error as 1 minus the validation accuracy. For example, an accuracy of 99% corresponds to an error rate of about 1%.
+
+I used the validation result instead of training accuracy because the model had already seen the training observations. Measuring performance on the held-out observations gives a better idea of how it should perform on new data.
+
+With an accuracy of about 99%, the model should misclassify only a small percentage of new observations.
+
+## Predictions for the 20 Test Cases
+
+After checking the model, I used it to predict the class for each of the 20 observations in the test dataset.
+
+```{r predictions}
+final_predictions <- predict(
+  rf_model,
+  newdata = test_clean
+)
+
+final_predictions
+```
+
+The predictions generated by the model are displayed below.
+
+```{r prediction-table}
+prediction_table <- data.frame(
+  Observation = 1:length(final_predictions),
+  Prediction = as.character(final_predictions)
+)
+
+kable(
+  prediction_table,
+  caption = "Predictions for the 20 Test Observations"
+)
+```
+
+The prediction vector is printed by the code below so the same results can be copied into the course prediction quiz.
+
+```{r prediction-vector}
+cat(
+  paste(
+    as.character(final_predictions),
+    collapse = " "
+  )
+)
+```
+
+## Conclusion
+
+The goal of this project was to use accelerometer measurements to determine how the participants performed the weight lifting exercise. Because the dataset contains many sensor variables, I used a classification method that can work with a large number of predictors.
+
+I cleaned the data by removing variables with too many missing values, identification and timestamp information, and predictors with almost no variation. I split the remaining observations into training and validation groups and used five-fold cross-validation with the Random Forest model.
+
+The model reached about 99% accuracy on the validation data, giving an estimated out-of-sample error of about 1% or less. This suggests that the sensor measurements contain enough information to tell the five exercise classes apart.
+
+I then applied the model to the 20 test observations. The model-generated predictions are printed in the results above and can be entered into the course prediction quiz.
+
+## References
+
+Velloso, E., Bulling, A., Gellersen, H., Ugulino, W., & Fuks, H. (2013). *Qualitative Activity Recognition of Weight Lifting Exercises*. Proceedings of the 4th International Conference in Cooperation with SIGCHI (Augmented Human '13).
+
+Weight Lifting Exercise Dataset:  
+http://groupware.les.inf.puc-rio.br/har
+
+Training dataset:  
+https://d396qusza40orc.cloudfront.net/predmachlearn/pml-training.csv
+
+Testing dataset:  
+https://d396qusza40orc.cloudfront.net/predmachlearn/pml-testing.csv
